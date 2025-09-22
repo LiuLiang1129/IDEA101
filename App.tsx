@@ -1,5 +1,5 @@
 
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import { AppView, User, Post, Group, Comment, DiscussionTopic } from './types';
 import LoginScreen from './components/LoginScreen';
 import GroupView from './components/GroupView';
@@ -20,10 +20,71 @@ const App: React.FC = () => {
   const [view, setView] = useState<AppView>(AppView.LOGIN);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
-  const [groups, setGroups] = useState<Group[]>(DUMMY_GROUPS_DATA);
-  const [discussionTopic, setDiscussionTopic] = useState<DiscussionTopic | null>(null);
+
+  const [groups, setGroups] = useState<Group[]>(() => {
+    try {
+      const storedGroups = localStorage.getItem('idea-board-groups');
+      if (storedGroups) {
+        return JSON.parse(storedGroups);
+      }
+    } catch (error) {
+      console.error("Error reading groups from localStorage", error);
+    }
+    // If nothing in storage or parsing fails, use dummy data and save it
+    localStorage.setItem('idea-board-groups', JSON.stringify(DUMMY_GROUPS_DATA));
+    return DUMMY_GROUPS_DATA;
+  });
+
+  const [discussionTopic, setDiscussionTopic] = useState<DiscussionTopic | null>(() => {
+    try {
+      const storedTopic = localStorage.getItem('idea-board-topic');
+      if (storedTopic && storedTopic !== 'null') {
+        return JSON.parse(storedTopic);
+      }
+    } catch (error) {
+      console.error("Error reading topic from localStorage", error);
+    }
+    return null;
+  });
+
   const [viewingImage, setViewingImage] = useState<string | null>(null);
   const [postToDelete, setPostToDelete] = useState<string | null>(null);
+
+  useEffect(() => {
+    const handleStorageChange = (event: StorageEvent) => {
+        if (event.key === 'idea-board-groups') {
+            if (event.newValue) {
+                try {
+                    setGroups(JSON.parse(event.newValue));
+                } catch (error) {
+                    console.error("Error parsing groups from storage event", error);
+                }
+            } else {
+                // Groups removed from storage, reset to default
+                setGroups(DUMMY_GROUPS_DATA);
+                localStorage.setItem('idea-board-groups', JSON.stringify(DUMMY_GROUPS_DATA));
+            }
+        }
+        if (event.key === 'idea-board-topic') {
+            if (event.newValue && event.newValue !== 'null') {
+                try {
+                    setDiscussionTopic(JSON.parse(event.newValue));
+                } catch (error) {
+                    console.error("Error parsing topic from storage event", error);
+                }
+            } else {
+                // Topic removed from storage
+                setDiscussionTopic(null);
+            }
+        }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
+
+    return () => {
+        window.removeEventListener('storage', handleStorageChange);
+    };
+  }, []);
 
   const handleViewImage = useCallback((imageUrl: string) => {
     setViewingImage(imageUrl);
@@ -186,10 +247,20 @@ const App: React.FC = () => {
   
   const handleUpdateGroups = useCallback((updatedGroups: Group[]) => {
     setGroups(updatedGroups);
+    try {
+        localStorage.setItem('idea-board-groups', JSON.stringify(updatedGroups));
+    } catch (error) {
+        console.error("Error saving groups to localStorage", error);
+    }
   }, []);
 
   const handleUpdateDiscussionTopic = useCallback((topic: DiscussionTopic) => {
     setDiscussionTopic(topic);
+    try {
+        localStorage.setItem('idea-board-topic', JSON.stringify(topic));
+    } catch (error) {
+        console.error("Error saving topic to localStorage", error);
+    }
   }, []);
 
   const currentGroup = useMemo(() => 
