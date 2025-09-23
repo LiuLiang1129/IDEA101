@@ -19,7 +19,17 @@ const DUMMY_GROUPS_DATA: Group[] = [
 const App: React.FC = () => {
   const [view, setView] = useState<AppView>(AppView.LOGIN);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [posts, setPosts] = useState<Post[]>([]);
+  const [posts, setPosts] = useState<Post[]>(() => {
+    try {
+      const storedPosts = localStorage.getItem('idea-board-posts');
+      if (storedPosts) {
+        return JSON.parse(storedPosts);
+      }
+    } catch (error) {
+      console.error("Error reading posts from localStorage", error);
+    }
+    return [];
+  });
 
   const [groups, setGroups] = useState<Group[]>(() => {
     try {
@@ -65,6 +75,17 @@ const App: React.FC = () => {
                 localStorage.setItem('idea-board-groups', JSON.stringify(DUMMY_GROUPS_DATA));
             }
         }
+        if (event.key === 'idea-board-posts') {
+            if (event.newValue) {
+                try {
+                    setPosts(JSON.parse(event.newValue));
+                } catch (error) {
+                    console.error("Error parsing posts from storage event", error);
+                }
+            } else {
+                setPosts([]);
+            }
+        }
         if (event.key === 'idea-board-topic') {
             if (event.newValue && event.newValue !== 'null') {
                 try {
@@ -85,6 +106,14 @@ const App: React.FC = () => {
         window.removeEventListener('storage', handleStorageChange);
     };
   }, []);
+
+  useEffect(() => {
+    try {
+        localStorage.setItem('idea-board-posts', JSON.stringify(posts));
+    } catch (error) {
+        console.error("Error saving posts to localStorage", error);
+    }
+  }, [posts]);
 
   const handleViewImage = useCallback((imageUrl: string) => {
     setViewingImage(imageUrl);
