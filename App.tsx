@@ -1,4 +1,3 @@
-
 import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import { AppView, User, Post, Group, Comment, DiscussionTopic } from './types';
 import LoginScreen from './components/LoginScreen';
@@ -16,104 +15,177 @@ const DUMMY_GROUPS_DATA: Group[] = [
   { id: 'group-5', name: 'Echo 團隊', color: 'yellow' },
 ];
 
+const DEFAULT_BOARD_ID = 'default';
+
+interface BoardState {
+  posts: Post[];
+  groups: Group[];
+  topic: DiscussionTopic | null;
+  updatedAt: string | null;
+}
+
+type PartialBoardUpdate = Partial<Omit<BoardState, 'updatedAt'>>;
+
 const App: React.FC = () => {
   const [view, setView] = useState<AppView>(AppView.LOGIN);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [posts, setPosts] = useState<Post[]>(() => {
-    try {
-      const storedPosts = localStorage.getItem('idea-board-posts');
-      if (storedPosts) {
-        return JSON.parse(storedPosts);
-      }
-    } catch (error) {
-      console.error("Error reading posts from localStorage", error);
-    }
-    return [];
+  const [boardState, setBoardState] = useState<BoardState>({
+    posts: [],
+    groups: DUMMY_GROUPS_DATA,
+    topic: null,
+    updatedAt: null,
   });
-
-  const [groups, setGroups] = useState<Group[]>(() => {
-    try {
-      const storedGroups = localStorage.getItem('idea-board-groups');
-      if (storedGroups) {
-        return JSON.parse(storedGroups);
-      }
-    } catch (error) {
-      console.error("Error reading groups from localStorage", error);
-    }
-    // If nothing in storage or parsing fails, use dummy data and save it
-    localStorage.setItem('idea-board-groups', JSON.stringify(DUMMY_GROUPS_DATA));
-    return DUMMY_GROUPS_DATA;
-  });
-
-  const [discussionTopic, setDiscussionTopic] = useState<DiscussionTopic | null>(() => {
-    try {
-      const storedTopic = localStorage.getItem('idea-board-topic');
-      if (storedTopic && storedTopic !== 'null') {
-        return JSON.parse(storedTopic);
-      }
-    } catch (error) {
-      console.error("Error reading topic from localStorage", error);
-    }
-    return null;
-  });
-
   const [viewingImage, setViewingImage] = useState<string | null>(null);
   const [postToDelete, setPostToDelete] = useState<string | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  useEffect(() => {
-    const handleStorageChange = (event: StorageEvent) => {
-        if (event.key === 'idea-board-groups') {
-            if (event.newValue) {
-                try {
-                    setGroups(JSON.parse(event.newValue));
-                } catch (error) {
-                    console.error("Error parsing groups from storage event", error);
-                }
-            } else {
-                // Groups removed from storage, reset to default
-                setGroups(DUMMY_GROUPS_DATA);
-                localStorage.setItem('idea-board-groups', JSON.stringify(DUMMY_GROUPS_DATA));
-            }
-        }
-        if (event.key === 'idea-board-posts') {
-            if (event.newValue) {
-                try {
-                    setPosts(JSON.parse(event.newValue));
-                } catch (error) {
-                    console.error("Error parsing posts from storage event", error);
-                }
-            } else {
-                setPosts([]);
-            }
-        }
-        if (event.key === 'idea-board-topic') {
-            if (event.newValue && event.newValue !== 'null') {
-                try {
-                    setDiscussionTopic(JSON.parse(event.newValue));
-                } catch (error) {
-                    console.error("Error parsing topic from storage event", error);
-                }
-            } else {
-                // Topic removed from storage
-                setDiscussionTopic(null);
-            }
-        }
-    };
-
-    window.addEventListener('storage', handleStorageChange);
-
-    return () => {
-        window.removeEventListener('storage', handleStorageChange);
-    };
+  const boardId = useMemo(() => {
+    if (typeof window === 'undefined') {
+      return DEFAULT_BOARD_ID;
+    }
+    const params = new URLSearchParams(window.location.search);
+    return params.get('boardId')?.trim() || DEFAULT_BOARD_ID;
   }, []);
 
-  useEffect(() => {
+  const buildNextState = useCallback((prev: BoardState, updates: PartialBoardUpdate): BoardState => ({
+    posts: updates.posts ?? prev.posts,
+    groups: updates.groups ?? prev.groups,
+    topic: updates.topic ?? prev.topic,
+    updatedAt: new Date().toISOString(),
+  }), []);
+
+  const normalizeBoardState = useCallback((state: Partial<BoardState>): BoardState => ({
+    posts: Array.isArray(state.posts) ? state.posts : [],
+    groups: Array.isArray(state.groups) && state.groups.length > 0 ? state.groups : DUMMY_GROUPS_DATA,
+    topic: state.topic ?? null,
+    updatedAt: state.updatedAt ?? new Date().toISOString(),
+  }), []);
+
+  const saveBoardState = useCallback(async (updates: PartialBoardUpdate): Promise<BoardState> => {
+    const response = await fetch(`/api/board/${boardId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(updates),
+    });
+
+    let payload: any = null;
     try {
-        localStorage.setItem('idea-board-posts', JSON.stringify(posts));
+      payload = await response.json();
     } catch (error) {
-        console.error("Error saving posts to localStorage", error);
+      payload = null;
     }
-  }, [posts]);
+
+    if (!response.ok) {
+      const message = payload && typeof payload.error === 'string'
+        ? payload.error
+        : `儲存資料時發生錯誤（${response.status}）`;
+      throw new Error(message);
+    }
+
+    return normalizeBoardState(payload ?? {});
+  }, [boardId, normalizeBoardState]);
+
+  const applyBoardUpdates = useCallback(async (
+    updater: (prev: BoardState) => { nextState: BoardState; updates: PartialBoardUpdate } | null,
+  ) => {
+    let previousState: BoardState | null = null;
+    let updates: PartialBoardUpdate | null = null;
+
+    setBoardState(prev => {
+      previousState = prev;
+      const result = updater(prev);
+      if (!result) {
+        updates = null;
+        return prev;
+      }
+      updates = result.updates;
+      return result.nextState;
+    });
+
+    if (!updates) {
+      return;
+    }
+
+    try {
+      const savedState = await saveBoardState(updates);
+      setBoardState(savedState);
+      setErrorMessage(null);
+    } catch (error) {
+      console.error('Failed to save board state', error);
+      if (previousState) {
+        setBoardState(previousState);
+      }
+      const message = error instanceof Error ? error.message : '儲存資料時發生錯誤，請稍後再試。';
+      setErrorMessage(message);
+      alert(message);
+    }
+  }, [saveBoardState]);
+
+  interface FetchBoardStateOptions {
+    signal?: AbortSignal;
+    silent?: boolean;
+  }
+
+  const fetchBoardState = useCallback(async ({ signal, silent = false }: FetchBoardStateOptions = {}) => {
+    if (silent) {
+      setIsRefreshing(true);
+    } else {
+      setIsLoading(true);
+    }
+
+    try {
+      const response = await fetch(`/api/board/${boardId}`, { signal });
+      let payload: any = null;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        payload = null;
+      }
+
+      if (!response.ok) {
+        const message = payload && typeof payload.error === 'string'
+          ? payload.error
+          : `無法載入看板資料（${response.status}）`;
+        throw new Error(message);
+      }
+
+      setBoardState(normalizeBoardState(payload ?? {}));
+      setErrorMessage(null);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return;
+      }
+      console.error('Failed to fetch board state', error);
+      const message = error instanceof Error ? error.message : '無法載入看板資料，請稍後再試。';
+      setErrorMessage(message);
+    } finally {
+      if (silent) {
+        setIsRefreshing(false);
+      } else {
+        setIsLoading(false);
+      }
+    }
+  }, [boardId, normalizeBoardState]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchBoardState({ signal: controller.signal });
+    return () => controller.abort();
+  }, [fetchBoardState]);
+
+  useEffect(() => {
+    if (view === AppView.ADMIN) {
+      return;
+    }
+    const interval = window.setInterval(() => {
+      void fetchBoardState({ silent: true });
+    }, 30000);
+    return () => window.clearInterval(interval);
+  }, [fetchBoardState, view]);
 
   const handleViewImage = useCallback((imageUrl: string) => {
     setViewingImage(imageUrl);
@@ -148,9 +220,16 @@ const App: React.FC = () => {
             comments: [],
             votes: [],
         };
-        setPosts(prevPosts => [newPost, ...prevPosts]);
+        void applyBoardUpdates(prev => {
+          const updatedPosts = [newPost, ...prev.posts];
+          const updates: PartialBoardUpdate = { posts: updatedPosts };
+          return {
+            updates,
+            nextState: buildNextState(prev, updates),
+          };
+        });
     };
-    
+
     if (imageFile) {
         const reader = new FileReader();
         reader.onloadend = () => {
@@ -160,24 +239,35 @@ const App: React.FC = () => {
     } else {
         createPost();
     }
-  }, [currentUser]);
+  }, [applyBoardUpdates, buildNextState, currentUser]);
 
     const handleEditPost = useCallback((postId: string, newContent: string, newImageFile?: File | null) => {
     if (!currentUser) return;
 
     const updatePostState = (imageUrl?: string | null) => {
-      setPosts(prevPosts =>
-        prevPosts.map(post => {
-          if (post.id === postId && post.author === currentUser.name) {
-            const updatedPost = { ...post, content: newContent };
-            if (typeof imageUrl !== 'undefined') {
-              updatedPost.imageUrl = imageUrl === null ? undefined : imageUrl;
-            }
-            return updatedPost;
+      void applyBoardUpdates(prev => {
+        const ownedPost = prev.posts.find(post => post.id === postId && post.author === currentUser.name);
+        if (!ownedPost) {
+          return null;
+        }
+
+        const updatedPosts = prev.posts.map(post => {
+          if (post.id !== postId) {
+            return post;
           }
-          return post;
-        })
-      );
+          const updatedPost = { ...post, content: newContent };
+          if (typeof imageUrl !== 'undefined') {
+            updatedPost.imageUrl = imageUrl === null ? undefined : imageUrl;
+          }
+          return updatedPost;
+        });
+
+        const updates: PartialBoardUpdate = { posts: updatedPosts };
+        return {
+          updates,
+          nextState: buildNextState(prev, updates),
+        };
+      });
     };
 
     if (newImageFile) { // A new file is selected
@@ -191,22 +281,33 @@ const App: React.FC = () => {
     } else { // Image is unchanged (newImageFile is undefined)
       updatePostState(); // Call with undefined, so imageUrl is not touched
     }
-  }, [currentUser]);
+  }, [applyBoardUpdates, buildNextState, currentUser]);
 
   const handleDeletePost = useCallback((postId: string) => {
     if (!currentUser) return;
-    const post = posts.find(p => p.id === postId);
+    const post = boardState.posts.find(p => p.id === postId);
     if (post && post.author === currentUser.name) {
         setPostToDelete(postId);
     }
-  }, [currentUser, posts]);
+  }, [boardState.posts, currentUser]);
 
   const handleConfirmDelete = useCallback(() => {
     if (!currentUser || !postToDelete) return;
-    
-    setPosts(prevPosts => prevPosts.filter(post => post.id !== postToDelete));
+
+    void applyBoardUpdates(prev => {
+      const target = prev.posts.find(post => post.id === postToDelete);
+      if (!target) {
+        return null;
+      }
+      const updatedPosts = prev.posts.filter(post => post.id !== postToDelete);
+      const updates: PartialBoardUpdate = { posts: updatedPosts };
+      return {
+        updates,
+        nextState: buildNextState(prev, updates),
+      };
+    });
     setPostToDelete(null);
-  }, [currentUser, postToDelete]);
+  }, [applyBoardUpdates, buildNextState, currentUser, postToDelete]);
 
   const handleCancelDelete = useCallback(() => {
       setPostToDelete(null);
@@ -214,58 +315,72 @@ const App: React.FC = () => {
 
   const handleAddComment = useCallback((postId: string, commentText: string) => {
     if (!currentUser) return;
-    setPosts(prevPosts =>
-      prevPosts.map(post => {
-        if (post.id === postId) {
-          const newComment: Comment = {
-            id: `comment-${Date.now()}`,
-            author: currentUser.name,
-            text: commentText,
-          };
-          return { ...post, comments: [...post.comments, newComment] };
-        }
-        return post;
-      })
-    );
-  }, [currentUser]);
+    void applyBoardUpdates(prev => {
+      const targetPost = prev.posts.find(post => post.id === postId);
+      if (!targetPost) {
+        return null;
+      }
+      const newComment: Comment = {
+        id: `comment-${Date.now()}`,
+        author: currentUser.name,
+        text: commentText,
+      };
+      const updatedPosts = prev.posts.map(post =>
+        post.id === postId ? { ...post, comments: [...post.comments, newComment] } : post
+      );
+      const updates: PartialBoardUpdate = { posts: updatedPosts };
+      return {
+        updates,
+        nextState: buildNextState(prev, updates),
+      };
+    });
+  }, [applyBoardUpdates, buildNextState, currentUser]);
 
   const handleVote = useCallback((postId: string) => {
     if (!currentUser) return;
 
-    setPosts(prevPosts => {
-      const targetPost = prevPosts.find(p => p.id === postId);
+    void applyBoardUpdates(prev => {
+      const targetPost = prev.posts.find(p => p.id === postId);
       if (!targetPost) {
-        return prevPosts;
+        return null;
       }
-      
+
       const hasVoted = targetPost.votes.includes(currentUser.name);
 
       if (hasVoted) {
-        // Unvote is always allowed
-        return prevPosts.map(p =>
+        const updatedPosts = prev.posts.map(p =>
           p.id === postId
             ? { ...p, votes: p.votes.filter(voter => voter !== currentUser.name) }
             : p
         );
-      } else {
-        // Vote
-        const currentUserVoteCount = prevPosts.filter(
-          p => p.groupId === currentUser.groupId && p.votes.includes(currentUser.name)
-        ).length;
-
-        if (currentUserVoteCount >= 2) {
-          alert('每人最多只能投兩票。');
-          return prevPosts;
-        }
-        
-        return prevPosts.map(p =>
-          p.id === postId
-            ? { ...p, votes: [...p.votes, currentUser.name] }
-            : p
-        );
+        const updates: PartialBoardUpdate = { posts: updatedPosts };
+        return {
+          updates,
+          nextState: buildNextState(prev, updates),
+        };
       }
+
+      const currentUserVoteCount = prev.posts.filter(
+        p => p.groupId === currentUser.groupId && p.votes.includes(currentUser.name)
+      ).length;
+
+      if (currentUserVoteCount >= 2) {
+        alert('每人最多只能投兩票。');
+        return null;
+      }
+
+      const updatedPosts = prev.posts.map(p =>
+        p.id === postId
+          ? { ...p, votes: [...p.votes, currentUser.name] }
+          : p
+      );
+      const updates: PartialBoardUpdate = { posts: updatedPosts };
+      return {
+        updates,
+        nextState: buildNextState(prev, updates),
+      };
     });
-  }, [currentUser]);
+  }, [applyBoardUpdates, buildNextState, currentUser]);
 
   const handleShowResults = useCallback(() => setView(AppView.RESULTS), []);
   const handleBackToGroup = useCallback(() => setView(AppView.GROUP), []);
@@ -273,30 +388,36 @@ const App: React.FC = () => {
     setCurrentUser(null);
     setView(AppView.LOGIN);
   }, []);
-  
+
   const handleUpdateGroups = useCallback((updatedGroups: Group[]) => {
-    setGroups(updatedGroups);
-    try {
-        localStorage.setItem('idea-board-groups', JSON.stringify(updatedGroups));
-    } catch (error) {
-        console.error("Error saving groups to localStorage", error);
-    }
-  }, []);
+    void applyBoardUpdates(prev => {
+      const updates: PartialBoardUpdate = { groups: updatedGroups };
+      return {
+        updates,
+        nextState: buildNextState(prev, updates),
+      };
+    });
+  }, [applyBoardUpdates, buildNextState]);
 
   const handleUpdateDiscussionTopic = useCallback((topic: DiscussionTopic) => {
-    setDiscussionTopic(topic);
-    try {
-        localStorage.setItem('idea-board-topic', JSON.stringify(topic));
-    } catch (error) {
-        console.error("Error saving topic to localStorage", error);
-    }
-  }, []);
+    void applyBoardUpdates(prev => {
+      const updates: PartialBoardUpdate = { topic };
+      return {
+        updates,
+        nextState: buildNextState(prev, updates),
+      };
+    });
+  }, [applyBoardUpdates, buildNextState]);
 
-  const currentGroup = useMemo(() => 
-    groups.find(g => g.id === currentUser?.groupId), 
+  const groups = boardState.groups;
+  const posts = boardState.posts;
+  const discussionTopic = boardState.topic;
+
+  const currentGroup = useMemo(() =>
+    groups.find(g => g.id === currentUser?.groupId),
   [groups, currentUser]);
-  
-  const currentGroupPosts = useMemo(() => 
+
+  const currentGroupPosts = useMemo(() =>
     posts.filter(p => p.groupId === currentUser?.groupId).sort((a,b) => b.votes.length - a.votes.length),
   [posts, currentUser]);
 
@@ -305,6 +426,20 @@ const App: React.FC = () => {
     return posts.filter(p => p.groupId === currentUser.groupId && p.votes.includes(currentUser.name)).length;
   }, [posts, currentUser]);
 
+  const handleManualRefresh = useCallback(() => {
+    void fetchBoardState({ silent: true });
+  }, [fetchBoardState]);
+
+  const formattedUpdatedAt = useMemo(() => {
+    if (!boardState.updatedAt) {
+      return null;
+    }
+    try {
+      return new Date(boardState.updatedAt).toLocaleString();
+    } catch (error) {
+      return boardState.updatedAt;
+    }
+  }, [boardState.updatedAt]);
 
   const renderContent = () => {
     switch (view) {
@@ -358,6 +493,18 @@ const App: React.FC = () => {
 
   return (
     <div className="min-h-screen font-sans text-slate-800">
+      {errorMessage && (
+        <div className="bg-red-100 text-red-700 px-4 py-2 text-sm flex items-center justify-between">
+          <span>{errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="ml-4 rounded bg-red-200 px-2 py-1 text-xs font-semibold text-red-800 hover:bg-red-300"
+          >
+            關閉
+          </button>
+        </div>
+      )}
       <main>{renderContent()}</main>
       {viewingImage && <ImageModal imageUrl={viewingImage} onClose={handleCloseImage} />}
       <ConfirmationModal
@@ -367,6 +514,20 @@ const App: React.FC = () => {
         title="確定要刪除這則點子嗎？"
         message="此操作無法復原。"
       />
+      <button
+        type="button"
+        onClick={handleManualRefresh}
+        disabled={isRefreshing}
+        className="fixed bottom-4 right-4 rounded-full bg-sky-600 px-4 py-2 text-sm font-semibold text-white shadow-lg transition hover:bg-sky-700 disabled:bg-slate-400"
+        title={formattedUpdatedAt ? `最後更新：${formattedUpdatedAt}` : undefined}
+      >
+        {isRefreshing ? '同步中…' : '重新整理'}
+      </button>
+      {isLoading && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-white/70 text-slate-700">
+          載入看板資料中…
+        </div>
+      )}
     </div>
   );
 };
