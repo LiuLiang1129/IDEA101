@@ -1,7 +1,7 @@
 {
   // Cloudflare Workers/Wrangler configuration to deploy static assets from ./dist
   // name must be lowercase alphanumeric with dashes only
-  "name": "idea101",
+  "name": "idea0922",
   "main": "worker/index.ts",
   "compatibility_date": "2025-09-23",
   "assets": {
